@@ -1,21 +1,33 @@
+
+import asyncio
 from sentence_transformers import CrossEncoder
 
 
 class Reranker:
 
-    def __init__(self):
+    def __init__(self, max_concurrent_inferences=1):
+
         self.model = CrossEncoder(
             "cross-encoder/ms-marco-MiniLM-L-6-v2"
         )
 
-    def rerank(self, query, documents):
+        self.inference_semaphore = asyncio.Semaphore(
+            max_concurrent_inferences
+        )
+
+    async def rerank(self, query, documents):
 
         pairs = [
             (query, doc["content"])
             for doc in documents
         ]
 
-        scores = self.model.predict(pairs)
+        async with self.inference_semaphore:
+
+            scores = await asyncio.to_thread(
+                self.model.predict,
+                pairs
+            )
 
         results = []
 

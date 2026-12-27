@@ -1,41 +1,59 @@
 
 import os
 import time
-from contextlib import asynccontextmanager
 import logging
+import asyncio
 
+from contextlib import asynccontextmanager
 
+import httpx
 import psycopg
-from psycopg_pool import ConnectionPool
-from pgvector.psycopg import register_vector
-from fastapi import (FastAPI , HTTPException,Depends,Request)
-from pydantic import BaseModel,Field
 
+from psycopg_pool import AsyncConnectionPool
+from pgvector.psycopg import register_vector_async
+
+from fastapi import FastAPI, HTTPException, Depends, Request
+from pydantic import BaseModel, Field
+
+from app.embeddings.client import EmbeddingClient
+from app.retrieval.reranker import Reranker
 from app.rag.rag_pipeline import RAGPipeline
 
+
 # LOGGING
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 )
-logger=logging.getLogger(__name__)
 
-# DATABASE CONFIGURARION
-def configure_connection(conn):
-    register_vector(conn)
+logger = logging.getLogger(__name__)
+
+
+# DATABASE CONFIGURATION
+
+async def configure_connection(conn):
+    await register_vector_async(conn)
+
 
 def create_pool():
-    password=os.getenv("PGPASSWORD")
+
+    password = os.getenv("PGPASSWORD")
+
     if not password:
-        raise RuntimeError("PGPASSWORD environment variable is missing")
-    return ConnectionPool(
-        conninfo="",
+        raise RuntimeError(
+            "PGPASSWORD environment variable is missing"
+        )
+
+    return AsyncConnectionPool(
+        conninfo=(
+            "host=localhost "
+            "port=5432 "
+            "dbname=postgres "
+            "user=postgres"
+        ),
         kwargs={
-            "host":"localhost",
-            "port":5432,
-            "dbname":"postgres",
-            "user":"postgres",
-            "password":password
+            "password": password
         },
         min_size=1,
         max_size=5,
@@ -43,31 +61,58 @@ def create_pool():
         open=False
     )
 
+
 # APPLICATION LIFECYCLE
 
 @asynccontextmanager
-async def lifespan(app:FastAPI):
+async def lifespan(app: FastAPI):
+
     logger.info("Starting RAG API")
-    pool=create_pool()
-    pool.open(wait=True)
 
-    app.state.db_pool=pool
-    logger.info("Database connection pool started")
-    yield
-    pool.close()
-    logger.info("Database connection pool closed")
+    pool = create_pool()
 
-app=FastAPI(
+    http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(120.0)
+    )
+
+    try:
+
+        await pool.open()
+        await pool.wait()
+
+        logger.info("Async database pool started")
+
+        app.state.db_pool = pool
+        app.state.http_client = http_client
+
+        app.state.embedding_client = EmbeddingClient(
+            http_client
+        )
+
+        app.state.reranker = Reranker()
+
+        logger.info("Reranker initialized")
+
+        yield
+
+    finally:
+
+        await pool.close()
+        await http_client.aclose()
+
+        logger.info("Async database pool closed")
+        logger.info("HTTP client closed")
+
+
+app = FastAPI(
     title="Agentic RAG Assistant",
     description="Production oriented RAG API",
-    version="02.0",
+    version="03.0",
     lifespan=lifespan
 )
 
 
-# ---------------------------------------
 # REQUEST / RESPONSE MODELS
-# ---------------------------------------
 
 class AskRequest(BaseModel):
 
@@ -88,19 +133,24 @@ class AskResponse(BaseModel):
     output_tokens: int
     done_reason: str | None
 
-# DATABASE DEPENDECY
-def get_db_cursor(request:Request):
-    pool=request.app.state.db_pool
-    with pool.connection() as conn:
-        with conn.cursor() as cursor:
+
+# ASYNC DATABASE DEPENDENCY
+
+async def get_db_cursor(request: Request):
+
+    pool = request.app.state.db_pool
+
+    async with pool.connection() as conn:
+
+        async with conn.cursor() as cursor:
+
             yield cursor
 
-# ---------------------------------------
+
 # ROUTES
-# ---------------------------------------
 
 @app.get("/")
-def root():
+async def root():
 
     return {
         "message": "Agentic RAG Assistant API is running"
@@ -108,7 +158,7 @@ def root():
 
 
 @app.get("/health")
-def health():
+async def health():
 
     return {
         "status": "healthy"
@@ -116,7 +166,7 @@ def health():
 
 
 @app.post("/ask", response_model=AskResponse)
-def ask_question(
+async def ask_question(
     request: AskRequest,
     cursor=Depends(get_db_cursor)
 ):
@@ -125,9 +175,16 @@ def ask_question(
 
     try:
 
-        rag = RAGPipeline(cursor)
+        rag = RAGPipeline(
+            embedding_client=app.state.embedding_client,
+            reranker=app.state.reranker,
+            http_client=app.state.http_client
+        )
 
-        result = rag.generate_answer(request.question)
+        result = await rag.generate_answer(
+            request.question,
+            cursor
+        )
 
         total_latency = time.perf_counter() - start_time
 

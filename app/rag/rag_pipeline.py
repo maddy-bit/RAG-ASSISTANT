@@ -1,4 +1,5 @@
-from app.retrieval.hybrid_search import retrieve
+
+from app.retrieval.hybrid_search import HybridSearch
 from app.rag.context_builder import build_context
 from app.rag.prompt_builder import build_prompt
 from app.llm.client import LLMClient
@@ -6,15 +7,22 @@ from app.llm.client import LLMClient
 
 class RAGPipeline:
 
-    def __init__(self, cursor):
+    def __init__(self, embedding_client, reranker, http_client):
 
-        self.cursor = cursor
-        self.llm = LLMClient()
+        self.hybrid_search = HybridSearch(
+            embedding_client=embedding_client,
+            reranker=reranker
+        )
 
-    def generate_answer(self, query):
+        self.llm = LLMClient(http_client)
+
+    async def generate_answer(self, query, cursor):
 
         # 1. Retrieve relevant documents
-        documents = retrieve(query, self.cursor)
+        documents = await self.hybrid_search.retrieve(
+            query,
+            cursor
+        )
 
         # 2. Build context
         context = build_context(documents)
@@ -23,7 +31,7 @@ class RAGPipeline:
         messages = build_prompt(query, context)
 
         # 4. Generate answer
-        response = self.llm.chat(messages)
+        response = await self.llm.chat(messages)
 
         return {
             "query": query,

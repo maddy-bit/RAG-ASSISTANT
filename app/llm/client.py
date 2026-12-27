@@ -1,8 +1,6 @@
-import json
+
 import time
-import socket
-import urllib.request
-import urllib.error
+import httpx
 
 
 API_URL = "http://localhost:11434/api/chat"
@@ -13,6 +11,7 @@ class LLMClient:
 
     def __init__(
         self,
+        client: httpx.AsyncClient,
         model=MODEL,
         temperature=0.1,
         timeout=120,
@@ -23,8 +22,9 @@ class LLMClient:
         self.timeout = timeout
         self.max_output_tokens = max_output_tokens
         self.api_url = API_URL
+        self.client = client
 
-    def chat(self, messages):
+    async def chat(self, messages):
 
         payload = {
             "model": self.model,
@@ -36,24 +36,17 @@ class LLMClient:
             }
         }
 
-        request_data = json.dumps(payload).encode("utf-8")
-
-        request = urllib.request.Request(
-            self.api_url,
-            data=request_data,
-            headers={"Content-Type": "application/json"},
-            method="POST"
-        )
-
         start_time = time.perf_counter()
 
         try:
-            with urllib.request.urlopen(
-                request,
+            response = await self.client.post(
+                self.api_url,
+                json=payload,
                 timeout=self.timeout
-            ) as response:
+            )
 
-                data = json.loads(response.read().decode("utf-8"))
+            response.raise_for_status()
+            data = response.json()
 
             latency = time.perf_counter() - start_time
 
@@ -68,16 +61,18 @@ class LLMClient:
                 "done_reason": data.get("done_reason")
             }
 
-        except urllib.error.HTTPError as e:
-            error_body = e.read().decode("utf-8", errors="replace")
+        except httpx.HTTPStatusError as error:
             raise RuntimeError(
-                f"Ollama HTTP Error {e.code}: {error_body}"
-            )
+                f"Ollama HTTP Error {error.response.status_code}: "
+                f"{error.response.text}"
+            ) from error
 
-        except urllib.error.URLError as e:
+        except httpx.TimeoutException as error:
             raise RuntimeError(
-                f"Cannot connect to Ollama: {e.reason}"
-            )
+                "Ollama request timed out."
+            ) from error
 
-        except socket.timeout:
-            raise RuntimeError("Ollama request timed out.")
+        except httpx.RequestError as error:
+            raise RuntimeError(
+                f"Cannot connect to Ollama: {error}"
+            ) from error
