@@ -1,8 +1,8 @@
 
 import time
 import httpx
-
-
+from app.utils.http_retry import retry_http_request
+from app.utils.service_errors import (UpstreamServiceUnavailable,UpstreamServiceTimeout)
 API_URL = "http://localhost:11434/api/chat"
 MODEL = "qwen2.5:3b-instruct"
 
@@ -39,13 +39,14 @@ class LLMClient:
         start_time = time.perf_counter()
 
         try:
-            response = await self.client.post(
-                self.api_url,
-                json=payload,
-                timeout=self.timeout
+            response = await retry_http_request(
+                lambda: self.client.post(
+                    self.api_url,json=payload,timeout=self.timeout
+                ),
+                retryable_status_codes={429},max_attempts=3,base_delay=1,max_delay=8
             )
 
-            response.raise_for_status()
+            # response.raise_for_status()
             data = response.json()
 
             latency = time.perf_counter() - start_time
@@ -68,11 +69,11 @@ class LLMClient:
             ) from error
 
         except httpx.TimeoutException as error:
-            raise RuntimeError(
+            raise UpstreamServiceTimeout(
                 "Ollama request timed out."
             ) from error
 
         except httpx.RequestError as error:
-            raise RuntimeError(
-                f"Cannot connect to Ollama: {error}"
+            raise UpstreamServiceUnavailable(
+                f" Ollama Connection failed: {error}"
             ) from error

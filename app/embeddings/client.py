@@ -1,7 +1,7 @@
 
 import httpx
-
-
+from app.utils.http_retry import retry_http_request
+from app.utils.service_errors import (UpstreamServiceUnavailable,UpstreamServiceTimeout)
 class EmbeddingClient:
 
     def __init__(
@@ -27,12 +27,13 @@ class EmbeddingClient:
         }
 
         try:
-            response = await self.client.post(
-                self.api_url,
-                json=payload
+            response = await retry_http_request(
+                lambda:self.client.post(self.api_url,json=payload
+            ),
+            retryable_status_codes={429, 502, 503, 504},max_attempts=3,base_delay=1,max_delay=8
             )
 
-            response.raise_for_status()
+            # response.raise_for_status()
             result = response.json()
 
             embeddings = result["embeddings"]
@@ -43,7 +44,10 @@ class EmbeddingClient:
                 )
 
             return embeddings
-
+        except httpx.TimeoutException as error:
+            raise UpstreamServiceTimeout(
+                "Ollama embedding request timed out."
+            ) from error
         except httpx.HTTPStatusError as error:
             raise RuntimeError(
                 f"Embedding API error: {error.response.status_code}: "
@@ -51,6 +55,6 @@ class EmbeddingClient:
             ) from error
 
         except httpx.RequestError as error:
-            raise RuntimeError(
-                f"Cannot connect to Ollama: {error}"
+            raise UpstreamServiceUnavailable(
+                f" Ollama  Connection failed: {error}"
             ) from error

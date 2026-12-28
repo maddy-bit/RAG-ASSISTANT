@@ -3,7 +3,7 @@ import os
 import time
 import logging
 import asyncio
-
+from app.utils.service_errors import (UpstreamServiceUnavailable,UpstreamServiceTimeout)
 from contextlib import asynccontextmanager
 
 import httpx
@@ -217,7 +217,17 @@ async def ask_question(
             status_code=503,
             detail="Database service is unavailable"
         )
+    except UpstreamServiceTimeout:
+        logger.exception("Upstream service timed out")
 
+        raise HTTPException(
+        status_code=504,
+        detail="AI service request timed out"
+        )
+
+    except UpstreamServiceUnavailable:
+        logger.exception("Upstream service unavailable")
+        raise HTTPException(status_code=503,detail="AI service is temporarily unavailable")
     except Exception:
 
         logger.exception("RAG generation failed")
