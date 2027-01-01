@@ -5,7 +5,7 @@ import logging
 import asyncio
 from app.utils.service_errors import (UpstreamServiceUnavailable,UpstreamServiceTimeout)
 from contextlib import asynccontextmanager
-
+from app.middleware.request_id import RequestIDMiddleware
 import httpx
 import psycopg
 
@@ -111,7 +111,7 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-
+app.add_middleware(RequestIDMiddleware)
 # REQUEST / RESPONSE MODELS
 
 class AskRequest(BaseModel):

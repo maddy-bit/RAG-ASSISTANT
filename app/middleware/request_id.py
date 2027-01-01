@@ -1,0 +1,21 @@
+import uuid
+import logging
+
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+
+logger=logging.getLogger(__name__)
+
+class RequestIDMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self,request:Request,call_next):
+        request_id=str(uuid.uuid4())
+        request.state.request_id=request_id
+        logger.info(
+            "Request started | request_id=%s | method=%s | path=%s",
+            request_id,
+            request.method,request.url.path
+        )
+        response=await call_next(request)
+        response.headers["X-Request-ID"]=request_id
+        logger.info("Request completed | request_id=%s | status_code=%s",request_id,response.status_code)
+        return response
