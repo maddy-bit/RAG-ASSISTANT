@@ -1,4 +1,4 @@
-
+from fastapi import Request
 import os
 import time
 import logging
@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from app.middleware.request_id import RequestIDMiddleware
 import httpx
 import psycopg
-
+from app.utils.json_logging import JSONFormatter
 from psycopg_pool import AsyncConnectionPool
 from pgvector.psycopg import register_vector_async
 
@@ -24,8 +24,11 @@ from app.rag.rag_pipeline import RAGPipeline
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+    handlers=[logging.StreamHandler()]
 )
+
+for handler in logging.getLogger().handlers:
+    handler.setFormatter(JSONFormatter())
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +171,7 @@ async def health():
 @app.post("/ask", response_model=AskResponse)
 async def ask_question(
     request: AskRequest,
+    http_request: Request,
     cursor=Depends(get_db_cursor)
 ):
 
@@ -189,11 +193,17 @@ async def ask_question(
         total_latency = time.perf_counter() - start_time
 
         logger.info(
-            "RAG request completed | total_latency=%.3f | "
-            "generation_latency=%.3f | output_tokens=%s",
-            total_latency,
-            result["latency"],
-            result["output_tokens"]
+            
+            "rag_request_completed",
+            extra={
+            "request_id": http_request.state.request_id,
+            "total_latency": round(total_latency, 4),
+            "generation_latency": round(result["latency"], 4),
+            "input_tokens": result["input_tokens"],
+            "output_tokens": result["output_tokens"],
+            "source_count": len(result["documents"]),
+            "status_code": 200
+            }
         )
 
         return AskResponse(
