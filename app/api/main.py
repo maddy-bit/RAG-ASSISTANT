@@ -18,8 +18,14 @@ from pydantic import BaseModel, Field
 from app.embeddings.client import EmbeddingClient
 from app.retrieval.reranker import Reranker
 from app.rag.rag_pipeline import RAGPipeline
-
-
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+from fastapi.responses import Response
+from app.utils.metrics import (
+    REQUEST_COUNT,
+    REQUEST_LATENCY,
+    ACTIVE_REQUESTS,
+    LLM_LATENCY
+)
 # LOGGING
 
 logging.basicConfig(
@@ -176,7 +182,7 @@ async def ask_question(
 ):
 
     start_time = time.perf_counter()
-
+    ACTIVE_REQUESTS.inc()
     try:
 
         rag = RAGPipeline(
@@ -189,7 +195,7 @@ async def ask_question(
             request.question,
             cursor
         )
-
+        LLM_LATENCY.observe(result["latency"])
         total_latency = time.perf_counter() - start_time
 
         logger.info(
@@ -205,7 +211,7 @@ async def ask_question(
             "status_code": 200
             }
         )
-
+        
         return AskResponse(
             question=request.question,
             answer=result["answer"],
@@ -246,3 +252,18 @@ async def ask_question(
             status_code=500,
             detail="RAG generation failed"
         )
+    finally:
+        total_latency = time.perf_counter() - start_time
+
+        REQUEST_LATENCY.labels(
+            endpoint="/ask"
+        ).observe(total_latency)
+
+        ACTIVE_REQUESTS.dec()
+
+@app.get("/metrics")
+async def metrics():
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST
+    )
